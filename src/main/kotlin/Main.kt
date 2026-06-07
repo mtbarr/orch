@@ -10,6 +10,10 @@ import io.github.mtbarr.orch.discord.confirmation.PendingDeleteAction
 import io.github.mtbarr.orch.discord.confirmation.PendingDeleteStore
 import io.github.mtbarr.orch.discord.confirmation.PendingRoleReorderAction
 import io.github.mtbarr.orch.discord.confirmation.PendingRoleReorderStore
+import io.github.mtbarr.orch.prompt.DebounceResult
+import io.github.mtbarr.orch.prompt.FastPromptProcessor
+import io.github.mtbarr.orch.prompt.PromptDebouncer
+import io.github.mtbarr.orch.prompt.PromptResponseCache
 import io.github.mtbarr.orch.ratelimit.PromptRateLimiter
 import io.github.mtbarr.orch.ratelimit.RateLimitResult
 import net.dv8tion.jda.api.components.actionrow.ActionRow
@@ -19,6 +23,7 @@ import net.dv8tion.jda.api.OnlineStatus
 import net.dv8tion.jda.api.Permission
 import net.dv8tion.jda.api.events.interaction.component.ButtonInteractionEvent
 import net.dv8tion.jda.api.events.interaction.command.SlashCommandInteractionEvent
+import net.dv8tion.jda.api.interactions.InteractionHook
 import net.dv8tion.jda.api.interactions.commands.DefaultMemberPermissions
 import net.dv8tion.jda.api.interactions.commands.OptionType
 import net.dv8tion.jda.api.interactions.commands.build.Commands
@@ -33,6 +38,9 @@ fun main() {
     val pendingDeleteStore = PendingDeleteStore()
     val pendingRoleReorderStore = PendingRoleReorderStore()
     val promptAgent = DiscordPromptAgent(adminService, pendingDeleteStore, pendingRoleReorderStore)
+    val fastPromptProcessor = FastPromptProcessor(adminService, pendingDeleteStore, pendingRoleReorderStore)
+    val promptDebouncer = PromptDebouncer()
+    val promptResponseCache = PromptResponseCache()
     val rateLimiter = PromptRateLimiter()
 
     val jda = light(token = token) {
@@ -66,6 +74,32 @@ fun main() {
             return@listener
         }
 
+        val debounced = promptDebouncer.collect(member.id, prompt)
+        if (debounced is DebounceResult.Superseded) {
+            hook.editOriginal("Agrupei este pedido com o próximo /prompt para economizar chamadas da IA.").queue()
+            return@listener
+        }
+        val effectivePrompt = (debounced as DebounceResult.Ready).prompt
+        val currentChannelName = event.channel.name
+
+        promptResponseCache.get(guild.id, member.id, effectivePrompt)?.let { cachedResult ->
+            hook.sendPromptResult(cachedResult)
+            return@listener
+        }
+
+        runCatching {
+            fastPromptProcessor.tryRun(guild, member, effectivePrompt, currentChannelName)
+        }.onSuccess { fastResult ->
+            if (fastResult != null) {
+                promptResponseCache.put(guild.id, member.id, effectivePrompt, fastResult)
+                hook.sendPromptResult(fastResult)
+                return@listener
+            }
+        }.onFailure { error ->
+            hook.editOriginal("Erro: ${error.message ?: error::class.simpleName}").queue()
+            return@listener
+        }
+
         when (val rateLimit = rateLimiter.tryAcquire()) {
             RateLimitResult.Allowed -> Unit
             is RateLimitResult.Limited -> {
@@ -78,21 +112,10 @@ fun main() {
         }
 
         runCatching {
-            promptAgent.run(guild, member, prompt, currentChannelName = event.channel.name)
+            promptAgent.run(guild, member, effectivePrompt, currentChannelName = currentChannelName)
         }.onSuccess { result ->
-            val pendingDelete = result.pendingDeleteAction
-            val pendingRoleReorder = result.pendingRoleReorderAction
-            when {
-                pendingDelete != null -> hook.editOriginal(deleteConfirmationMessage(pendingDelete))
-                    .setComponents(deleteConfirmationRow(pendingDelete))
-                    .queue()
-
-                pendingRoleReorder != null -> hook.editOriginal(roleReorderConfirmationMessage(pendingRoleReorder))
-                    .setComponents(roleReorderConfirmationRow(pendingRoleReorder))
-                    .queue()
-
-                else -> hook.editOriginal(result.message).queue()
-            }
+            promptResponseCache.put(guild.id, member.id, effectivePrompt, result)
+            hook.sendPromptResult(result)
         }.onFailure { error ->
             hook.editOriginal("Erro: ${error.message ?: error::class.simpleName}").queue()
         }
@@ -109,6 +132,22 @@ fun main() {
     }
 
     println("Bot conectado como ${jda.selfUser.asTag}. Slash command: /prompt")
+}
+
+private fun InteractionHook.sendPromptResult(result: io.github.mtbarr.orch.agent.PromptAgentResult) {
+    val pendingDelete = result.pendingDeleteAction
+    val pendingRoleReorder = result.pendingRoleReorderAction
+    when {
+        pendingDelete != null -> editOriginal(deleteConfirmationMessage(pendingDelete))
+            .setComponents(deleteConfirmationRow(pendingDelete))
+            .queue()
+
+        pendingRoleReorder != null -> editOriginal(roleReorderConfirmationMessage(pendingRoleReorder))
+            .setComponents(roleReorderConfirmationRow(pendingRoleReorder))
+            .queue()
+
+        else -> editOriginal(result.message).queue()
+    }
 }
 
 private fun deleteConfirmationRow(action: PendingDeleteAction): ActionRow = ActionRow.of(

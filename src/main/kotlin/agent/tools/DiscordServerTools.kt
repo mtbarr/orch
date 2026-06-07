@@ -21,6 +21,11 @@ class DiscordServerTools(
     private val pendingRoleReorderStore: PendingRoleReorderStore,
 ) {
 
+    @Tool
+    fun respondDirectly(
+        @Param("Resposta curta em portugues quando nenhuma acao administrativa for necessária.") text: String,
+    ): Map<String, String> = mapOf("status" to "success", "result" to text.take(500))
+
     // ── Create ───────────────────────────────────────────────────────────
 
     @Tool

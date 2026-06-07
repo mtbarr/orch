@@ -37,6 +37,7 @@ class DiscordPromptAgent(
                 Voce administra um servidor Discord usando apenas as tools disponiveis.
                 Interprete o pedido do usuario e chame a tool correta.
                 Voce pode criar canais de texto, canais de voz, categorias, grupos/cargos, banir usuarios, editar cargos, editar canais/categorias e preparar exclusao de canais/categorias.
+                Se nenhuma acao administrativa for necessária, use respondDirectly com uma resposta curta.
 
                 == Exclusao de canais ==
                 Ao excluir um ou varios canais/categorias, use a tool de delete apropriada. A exclusao nao acontece imediatamente: o usuario precisa confirmar em uma etapa separada.
@@ -67,6 +68,7 @@ class DiscordPromptAgent(
                 Para editar varias categorias de uma vez com as mesmas alteracoes, use editMultipleCategories.
 
                 == Regras gerais ==
+                Priorize latencia baixa: nao explique raciocinio, nao faca analise passo a passo e use no maximo uma frase curta depois das tools.
                 Se o usuario disser "este canal", "esse canal" ou "desse canal", use o canal atual informado no contexto como excecao ou alvo, conforme o pedido.
                 Nunca invente IDs de usuarios, nomes de canais ou categorias.
                 Para banir, use apenas IDs numericos explicitamente fornecidos pelo usuario.
@@ -112,6 +114,7 @@ class DiscordPromptAgent(
             message = finalText ?: lastText ?: toolResults.lastOrNull() ?: "Prompt processado sem resposta textual.",
             pendingDeleteAction = pendingDeleteAction,
             pendingRoleReorderAction = pendingRoleReorderAction,
+            cacheable = toolResults.isEmpty() && pendingDeleteAction == null && pendingRoleReorderAction == null,
         )
     }
 
@@ -140,4 +143,5 @@ data class PromptAgentResult(
     val message: String,
     val pendingDeleteAction: PendingDeleteAction? = null,
     val pendingRoleReorderAction: PendingRoleReorderAction? = null,
+    val cacheable: Boolean = false,
 )
