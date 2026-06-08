@@ -41,5 +41,10 @@ bin/
 ### VS Code ###
 .vscode/
 
+### Environment ###
+.env
+*.env
+!*.env.example
+
 ### Mac OS ###
 .DS_Store
